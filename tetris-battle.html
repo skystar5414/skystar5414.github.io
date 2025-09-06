@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>1:1 대결 테트리스</title>
+  <meta name="viewport" content="width=900, initial-scale=1.0">
+  <!-- p5.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/p5@1.9.0/lib/p5.min.js"></script>
+  <style>
+    body { background: #222; color: #fff; font-family: sans-serif; margin: 0; }
+    .container { display: flex; justify-content: center; align-items: flex-start; gap: 40px; margin-top: 20px; }
+    .scoreboard { display: flex; justify-content: space-between; margin-bottom: 10px; }
+    .board-title { text-align: center; margin-bottom: 10px; font-size: 28px; font-weight: bold; }
+    canvas { background: #111; border: 2px solid #fff; }
+    .info { margin-top: 10px; }
+    .vs { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-size: 56px; opacity: 0.5; pointer-events: none; }
+    .controls { background: #444; color: #fff; border-radius: 12px; padding: 10px 0; text-align: center; width: 260px; margin: 30px auto 0; border: 1.5px solid #fff; font-size: 16px; }
+    .desc { text-align: center; color: #aaa; font-size: 13px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h1 style="text-align:center">1:1 대결 테트리스 (User vs Computer)</h1>
+  <div class="container">
+    <div id="user-area">
+      <div class="board-title" style="color:#00f0f0;">사용자</div>
+      <div id="user-score" class="scoreboard"></div>
+      <div id="user-canvas"></div>
+      <div class="info" id="user-info"></div>
+      <div class="info" id="user-space"></div>
+    </div>
+    <div id="cpu-area">
+      <div class="board-title" style="color:#f0a000;">컴퓨터</div>
+      <div id="cpu-score" class="scoreboard"></div>
+      <div id="cpu-canvas"></div>
+      <div class="info" id="cpu-info"></div>
+      <div class="info" id="cpu-space"></div>
+    </div>
+  </div>
+  <div class="vs">VS</div>
+  <div class="controls">← →: 위치조절 &nbsp; ↑: 모양변경 &nbsp; 스페이스: 바로내리기</div>
+  <div class="desc">줄 파괴 시 상대방 밑바닥에 라인 추가, 시간이 지날수록 속도 증가<br>사용자공간, 컴퓨터공간 따로 분리</div>
+  <script>
+// --- 테트리스 상수 및 유틸 ---
+const COLS = 12, ROWS = 22, BLOCK = 30;
+const PIECES = [
+  [[1,1,1,1]], // I
+  [[1,1],[1,1]], // O
+  [[0,1,0],[1,1,1]], // T
+  [[1,1,0],[0,1,1]], // S
+  [[0,1,1],[1,1,0]], // Z
+  [[1,0,0],[1,1,1]], // J
+  [[0,0,1],[1,1,1]]  // L
+];
+const COLORS = [
+  '#00f0f0','#f0f000','#a000f0','#00f000','#f00000','#0000f0','#f0a000'
+];
+
+function randomPiece() {
+  const i = Math.floor(Math.random()*PIECES.length);
+  return {shape: PIECES[i].map(r=>[...r]), color: COLORS[i], type: i};
+}
+function rotate(shape) {
+  return shape[0].map((_,i)=>shape.map(r=>r[i])).reverse();
+}
+function cloneBoard(b) { return b.map(r=>[...r]); }
+
+// --- 테트리스 보드/플레이어 클래스 ---
+class Tetris {
+  constructor(isAI=false) {
+    this.board = Array.from({length:ROWS},()=>Array(COLS).fill(0));
+    this.isAI = isAI;
+    this.reset();
+  }
+  reset() {
+    this.board = Array.from({length:ROWS},()=>Array(COLS).fill(0));
+    this.piece = randomPiece();
+    this.x = Math.floor((COLS - this.piece.shape[0].length)/2); this.y = 0;
+    this.score = 0; this.lines = 0; this.speed = 1; this.gameOver = false;
+    this.dropInterval = 1000;
+    this.dropTimer = 0;
+    this.pendingGarbage = 0;
+  }
+  hardDrop() {
+    while(!this.collide(0,1,this.piece.shape)) this.y++;
+    this.lock();
+  }
+  move(dx) {
+    if(!this.collide(dx,0,this.piece.shape)) this.x+=dx;
+  }
+  rotate() {
+    let newShape = rotate(this.piece.shape);
+    if(!this.collide(0,0,newShape)) this.piece.shape = newShape;
+  }
+  collide(dx,dy,shape) {
+    for(let r=0;r<shape.length;r++) for(let c=0;c<shape[r].length;c++) {
+      if(!shape[r][c]) continue;
+      let nx = this.x+c+dx, ny = this.y+r+dy;
+      if(nx<0||nx>=COLS||ny>=ROWS) return true;
+      if(ny>=0 && this.board[ny][nx]) return true;
+    }
+    return false;
+  }
+  lock() {
+    let s = this.piece.shape;
+    for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) {
+      if(s[r][c]) {
+        let nx = this.x+c, ny = this.y+r;
+        if(ny<0) { this.gameOver=true; return; }
+        this.board[ny][nx] = this.piece.type+1;
+      }
+    }
+    let cleared = this.clearLines();
+    this.score += [0,100,300,500,800][cleared] || 0;
+    this.lines += cleared;
+    this.piece = randomPiece();
+    this.x = Math.floor((COLS - this.piece.shape[0].length)/2); this.y = 0;
+    if(this.collide(0,0,this.piece.shape)) this.gameOver=true;
+    return cleared;
+  }
+  clearLines() {
+    let cnt=0;
+    for(let r=ROWS-1;r>=0;r--) {
+      if(this.board[r].every(v=>v)) {
+        this.board.splice(r,1);
+        this.board.unshift(Array(COLS).fill(0));
+        cnt++;
+        r++;
+      }
+    }
+    return cnt;
+  }
+  addGarbage(n) {
+    for(let i=0;i<n;i++) {
+      let hole = Math.floor(Math.random()*COLS);
+      this.board.shift();
+      let row = Array(COLS).fill(1);
+      row[hole]=0;
+      this.board.push(row);
+    }
+  }
+  update(dt) {
+    if(this.gameOver) return;
+    // 컴퓨터는 속도 상한을 더 높게(느리게) 조정
+    if(this.isAI) {
+      this.dropInterval = Math.max(350, 1200-Math.floor(this.lines/10)*60);
+    } else {
+      this.dropInterval = Math.max(120, 1000-Math.floor(this.lines/10)*80);
+    }
+    this.dropTimer += dt;
+    if(this.pendingGarbage>0) {
+      this.addGarbage(this.pendingGarbage);
+      this.pendingGarbage=0;
+    }
+    if(this.dropTimer>this.dropInterval) {
+      if(!this.collide(0,1,this.piece.shape)) this.y++;
+      else this.lock();
+      this.dropTimer=0;
+    }
+    if(this.isAI) this.aiMove();
+  }
+  aiMove() {
+    // 가장 단순한 AI: 랜덤 회전, 좌우, 하강
+    if(Math.random()<0.07) this.rotate();
+    if(Math.random()<0.2) this.move(Math.random()<0.5?-1:1);
+    if(Math.random()<0.2) this.hardDrop();
+  }
+  draw(p,ox,oy) {
+    // 보드
+    for(let r=0;r<ROWS;r++) for(let c=0;c<COLS;c++) {
+      if(this.board[r][c]) {
+        p.fill(COLORS[this.board[r][c]-1]);
+        p.stroke(40); p.rect(ox+c*BLOCK,oy+r*BLOCK,BLOCK,BLOCK,5);
+      }
+    }
+    // 현재 블록
+    let s = this.piece.shape;
+    for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) {
+      if(s[r][c]) {
+        let nx = this.x+c, ny = this.y+r;
+        if(ny>=0) {
+          p.fill(COLORS[this.piece.type]);
+          p.stroke(255); p.rect(ox+nx*BLOCK,oy+ny*BLOCK,BLOCK,BLOCK,5);
+        }
+      }
+    }
+    // 게임오버
+    if(this.gameOver) {
+      p.fill(0,180); p.rect(ox,oy,COLS*BLOCK,ROWS*BLOCK,10);
+      p.fill(255,0,0); p.textSize(32); p.textAlign(p.CENTER,p.CENTER);
+      p.text('GAME OVER',ox+COLS*BLOCK/2,oy+ROWS*BLOCK/2);
+    }
+  }
+  emptySpace() {
+    // 남은 공간(빈 칸 수)
+    return this.board.reduce((sum,row)=>sum+row.filter(v=>!v).length,0);
+  }
+}
+
+// --- p5.js 인스턴스 모드로 사용자/컴퓨터 분리 ---
+let user, cpu;
+let lastTimeUser=0, lastTimeCpu=0;
+
+// 사용자용 p5 인스턴스
+const userSketch = (p) => {
+  p.setup = () => {
+    let cnv = p.createCanvas(COLS*BLOCK+120, ROWS*BLOCK);
+    cnv.parent('user-canvas');
+    user = new Tetris(false);
+  };
+  p.draw = () => {
+    p.background(34);
+    let now = p.millis();
+    let dt = now-lastTimeUser; lastTimeUser=now;
+    user.update(dt);
+    user.draw(p,0,0);
+    // 고스트 블록(예상 위치) 표시
+    drawGhost(p, user);
+    // 다음 블록 표시 (보드 오른쪽 충분히 바깥쪽)
+    drawNextPiece(p, user, COLS*BLOCK+30, 40);
+
+
+    document.getElementById('user-score').innerText = `점수: ${user.score}`;
+    document.getElementById('user-info').innerText = `속도: ${(1000-user.dropInterval+120)/10|0}`;
+    document.getElementById('user-space').innerText = `남은 공간: ${user.emptySpace()}`;
+  };
+  // 방향키 연속 이동 및 입력 처리
+  let moveInterval = null, moveDir = 0, downHeld = false, downInterval = null;
+  p.keyPressed = () => {
+    if(user.gameOver) return;
+    if(p.key==='ArrowLeft') { user.move(-1); moveDir=-1; startMove(); }
+    else if(p.key==='ArrowRight') { user.move(1); moveDir=1; startMove(); }
+    else if(p.key==='ArrowUp') user.rotate();
+    else if(p.key==='ArrowDown') { downHeld=true; userSoftDrop(); startDown(); }
+    else if(p.key===' ') user.hardDrop();
+  };
+  p.keyReleased = () => {
+    if(p.key==='ArrowLeft' || p.key==='ArrowRight') stopMove();
+    if(p.key==='ArrowDown') { downHeld=false; stopDown(); }
+  };
+  function userSoftDrop() { if(!user.gameOver && !user.collide(0,1,user.piece.shape)) user.y++; }
+  function startDown() {
+    if(downInterval) clearInterval(downInterval);
+    downInterval = setInterval(()=>{ if(downHeld && !user.gameOver) userSoftDrop(); }, 40);
+  }
+  function stopDown() {
+    if(downInterval) clearInterval(downInterval);
+    downInterval = null;
+  }
+  function startMove() {
+    if(moveInterval) clearInterval(moveInterval);
+    moveInterval = setInterval(()=>{ if(!user.gameOver) user.move(moveDir); }, 60);
+  }
+  function stopMove() {
+    if(moveInterval) clearInterval(moveInterval);
+    moveInterval = null; moveDir = 0;
+  }
+};
+
+// 컴퓨터용 p5 인스턴스
+const cpuSketch = (p) => {
+  let cpuDownHeld = false, cpuDownInterval = null;
+  p.setup = () => {
+    let cnv = p.createCanvas(COLS*BLOCK+120, ROWS*BLOCK);
+    cnv.parent('cpu-canvas');
+    cpu = new Tetris(true);
+  };
+  p.draw = () => {
+    p.background(34);
+    let now = p.millis();
+    let dt = now-lastTimeCpu; lastTimeCpu=now;
+    cpu.update(dt);
+    cpu.draw(p,0,0);
+    // 고스트 블록(예상 위치) 표시
+    drawGhost(p, cpu);
+    // 다음 블록 표시 (보드 오른쪽 충분히 바깥쪽)
+    drawNextPiece(p, cpu, COLS*BLOCK+30, 40);
+
+    document.getElementById('cpu-score').innerText = `점수: ${cpu.score}`;
+    document.getElementById('cpu-info').innerText = `속도: ${(1000-cpu.dropInterval+120)/10|0}`;
+    document.getElementById('cpu-space').innerText = `남은 공간: ${cpu.emptySpace()}`;
+  };
+};
+
+// 라인 공격 동기화
+setInterval(()=>{
+  if(user && cpu) {
+    if(user.lines>0) { cpu.pendingGarbage+=user.lines; user.lines=0; }
+    if(cpu.lines>0) { user.pendingGarbage+=cpu.lines; cpu.lines=0; }
+  }
+}, 100);
+
+// 고스트 블록(예상 위치) 표시 함수
+function drawGhost(p, player) {
+  // 현재 블록을 아래로 끝까지 내렸을 때의 위치 계산
+  let ghostY = player.y;
+  while(!player.collide(0, ghostY-player.y+1, player.piece.shape)) ghostY++;
+  let s = player.piece.shape;
+  for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) {
+    if(s[r][c]) {
+      let nx = player.x+c, ny = ghostY+r;
+      if(ny>=0) {
+        p.noFill();
+        p.stroke(255,200); p.strokeWeight(2);
+        p.rect(nx*BLOCK,ny*BLOCK,BLOCK,BLOCK,5);
+      }
+    }
+  }
+  p.strokeWeight(1);
+}
+
+// 다음 블록(Next Piece) 표시 함수
+function drawNextPiece(p, player, ox, oy) {
+  let s = player.pieceNext ? player.pieceNext.shape : randomPiece().shape;
+  let t = player.pieceNext ? player.pieceNext.type : 0;
+  // 중앙 정렬 계산
+  let w = s[0].length*BLOCK, h = s.length*BLOCK;
+  let px = ox + (BLOCK*4-w)/2, py = oy+10;
+  p.push();
+  p.stroke(220); p.noFill();
+  p.rect(ox, oy, BLOCK*4, BLOCK*4, 8);
+  for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) {
+    if(s[r][c]) {
+      p.fill(COLORS[t]); p.stroke(80);
+      p.rect(px+c*BLOCK, py+r*BLOCK, BLOCK, BLOCK, 5);
+    }
+  }
+  p.fill(220); p.noStroke(); p.textSize(13);
+  p.textAlign(p.CENTER,p.TOP);
+  p.text('NEXT', ox+BLOCK*2, oy+BLOCK*4+2);
+  p.pop();
+}
+
+// 다음 블록 관리(각 플레이어에 pieceNext 추가)
+const origRandomPiece = randomPiece;
+function randomPieceWithNext(player) {
+  if(!player.pieceNext) player.pieceNext = origRandomPiece();
+  let cur = player.pieceNext;
+  player.pieceNext = origRandomPiece();
+  return cur;
+}
+Tetris.prototype._orig_reset = Tetris.prototype.reset;
+Tetris.prototype.reset = function() {
+  this._orig_reset();
+  this.pieceNext = origRandomPiece();
+  this.piece = randomPieceWithNext(this);
+};
+Tetris.prototype.lock = function() {
+  let s = this.piece.shape;
+  for(let r=0;r<s.length;r++) for(let c=0;c<s[r].length;c++) {
+    if(s[r][c]) {
+      let nx = this.x+c, ny = this.y+r;
+      if(ny<0) { this.gameOver=true; return; }
+      this.board[ny][nx] = this.piece.type+1;
+    }
+  }
+  let cleared = this.clearLines();
+  this.score += [0,100,300,500,800][cleared] || 0;
+  this.lines += cleared;
+  this.piece = randomPieceWithNext(this);
+  this.x = Math.floor((COLS - this.piece.shape[0].length)/2); this.y = 0;
+  if(this.collide(0,0,this.piece.shape)) this.gameOver=true;
+  return cleared;
+};
+
+new p5(userSketch);
+new p5(cpuSketch);
+  </script>
+</body>
+</html>
